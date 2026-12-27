@@ -1,59 +1,80 @@
-export async function handler(event) {
+exports.handler = async (event) => {
   if (event.httpMethod !== "POST") {
     return {
       statusCode: 405,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ error: "Méthode non autorisée" }),
+      body: JSON.stringify({ error: "Méthode non autorisée." }),
     };
   }
 
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    return {
+      statusCode: 500,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ error: "Clé API non configurée sur le serveur." }),
+    };
+  }
+
+  let message = "";
+  let history = [];
+
   try {
-    const { message, history = [] } = JSON.parse(event.body || "{}");
+    const parsed = JSON.parse(event.body || "{}");
+    message = parsed.message;
+    history = Array.isArray(parsed.history) ? parsed.history : [];
+  } catch {
+    return {
+      statusCode: 400,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ error: "Requête JSON invalide." }),
+    };
+  }
 
-    if (!message || typeof message !== "string" || !message.trim()) {
-      return {
-        statusCode: 400,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ error: "Message vide." }),
-      };
+  if (typeof message !== "string" || !message.trim()) {
+    return {
+      statusCode: 400,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ error: "Message vide." }),
+    };
+  }
+
+  const systemInstruction =
+    "Tu es PROF TL IA, un professeur intelligent spécialisé en Transit, Logistique et Transport. Réponds de manière claire, pédagogique et structurée en français.";
+
+  const contents = [];
+
+  for (const item of history) {
+    if (
+      item &&
+      (item.role === "user" || item.role === "assistant") &&
+      typeof item.content === "string" &&
+      item.content.trim()
+    ) {
+      contents.push({
+        role: item.role === "assistant" ? "model" : "user",
+        parts: [{ text: item.content }],
+      });
     }
+  }
 
-    const apiKey = process.env.ANTHROPIC_API_KEY;
-    if (!apiKey) {
-      return {
-        statusCode: 500,
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ error: "Clé API non configurée sur le serveur." }),
-      };
-    }
+  contents.push({
+    role: "user",
+    parts: [{ text: message.trim() }],
+  });
 
-    const safeHistory = Array.isArray(history)
-      ? history
-          .filter(
-            (item) =>
-              item &&
-              (item.role === "user" || item.role === "assistant") &&
-              typeof item.content === "string"
-          )
-          .slice(-8)
-          .map((item) => ({ role: item.role, content: item.content }))
-      : [];
+  try {
+    const model = "gemini-2.5-flash";
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
-    const messages = [...safeHistory, { role: "user", content: message.trim() }];
-
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
+    const response = await fetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "claude-sonnet-4-5",
-        max_tokens: 1024,
-        system:
-          "Tu es PROF TL IA, un professeur intelligent et pédagogue spécialisé en Transit, Logistique et Transport (droits et taxes, manifestes, IMDG, Hague-Visby, Hambourg, ISPS/CIPBT, corridors). Réponds clairement, de façon structurée et adaptée aux étudiants.",
-        messages,
+        systemInstruction: {
+          parts: [{ text: systemInstruction }],
+        },
+        contents,
       }),
     });
 
@@ -63,23 +84,30 @@ export async function handler(event) {
       return {
         statusCode: response.status,
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ error: data.error?.message || "Erreur de l'API IA." }),
+        body: JSON.stringify({
+          error: data?.error?.message || "Erreur lors de l'appel à Gemini.",
+        }),
       };
     }
 
     const reply =
-      data.content?.find((part) => part.type === "text")?.text || "Aucune réponse reçue.";
+      data?.candidates?.[0]?.content?.parts
+        ?.map((part) => part.text || "")
+        .join("")
+        .trim() || "Aucune réponse générée.";
 
     return {
       statusCode: 200,
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ reply }),
     };
-  } catch (err) {
+  } catch (error) {
     return {
       statusCode: 500,
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ error: "Erreur serveur : " + err.message }),
+      body: JSON.stringify({
+        error: "Erreur réseau côté serveur : " + (error?.message || "inconnue"),
+      }),
     };
   }
-}
+};
